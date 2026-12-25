@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fast-orchestrator · monitor</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #fff; --ink: #1c2330; --muted: #6b7484; --line: #e3e6eb;
+    --blue: #2f6fde; --amber: #c98a0b; --green: #1f9d55; --red: #d23f3f; --grey: #8a93a3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #12151b; --panel: #1a1f27; --ink: #e6e9ef; --muted: #8d96a6; --line: #2a313c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); display: inline-block; }
+  .dot.on { background: var(--green); }
+  #conn { color: var(--muted); font-size: 12px; }
+  .controls { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+  select, input, button { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); }
+  input[type=number] { width: 64px; }
+  button { cursor: pointer; }
+  button.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  main { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; padding: 16px 20px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; min-width: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 10px; display: flex; justify-content: space-between; }
+  h2 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .side { display: flex; flex-direction: column; gap: 16px; }
+
+  /* sequence diagram */
+  .lanes, .msg { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .lanes div { text-align: center; font-weight: 600; font-size: 12px; padding: 6px; border-bottom: 1px solid var(--line); }
+  .lanes div span { display: block; font-weight: 400; color: var(--muted); font-size: 11px; }
+  #seq { max-height: calc(100vh - 190px); overflow-y: auto; position: relative;
+         background: linear-gradient(var(--line), var(--line)) 16.66% 0 / 1px 100% no-repeat,
+                     linear-gradient(var(--line), var(--line)) 50% 0 / 1px 100% no-repeat,
+                     linear-gradient(var(--line), var(--line)) 83.33% 0 / 1px 100% no-repeat; }
+  .msg { position: relative; height: 46px; }
+  .msg.dim { opacity: .2; }
+  .arrow { position: absolute; top: 26px; height: 2px; left: 16.66%; right: 16.66%; background: var(--c); }
+  .arrow::after { content: ""; position: absolute; top: -5px; border: 6px solid transparent; }
+  .arrow.r::after { right: -2px; border-left-color: var(--c); border-right: 0; }
+  .arrow.l::after { left: -2px; border-right-color: var(--c); border-left: 0; }
+  .hub { position: absolute; left: 50%; top: 22px; width: 10px; height: 10px; margin-left: -5px; border-radius: 2px; background: var(--c); transform: rotate(45deg); }
+  .label { position: absolute; left: 16.66%; right: 16.66%; top: 4px; text-align: center; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .label b { color: var(--c); font-family: ui-monospace, monospace; font-weight: 600; }
+  .label .t { color: var(--muted); font-size: 11px; }
+  .msg.fresh .arrow { animation: grow .35s ease-out; transform-origin: var(--from) center; }
+  @keyframes grow { from { transform: scaleX(0); } }
+  .empty { color: var(--muted); text-align: center; padding: 40px 0; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num { font-variant-numeric: tabular-nums; }
+  tr.click { cursor: pointer; }
+  tr.click:hover, tr.sel { background: color-mix(in srgb, var(--blue) 10%, transparent); }
+  .badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 10px; color: #fff; background: var(--c); }
+  .trail { color: var(--muted); font-size: 11px; font-family: ui-monospace, monospace; }
+  .flash { animation: flash 1s; }
+  @keyframes flash { from { background: color-mix(in srgb, var(--amber) 35%, transparent); } }
+  #orders-wrap { max-height: 46vh; overflow-y: auto; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>fast-orchestrator monitor</h1>
+  <span id="conn">connecting…</span>
+  <div class="controls">
+    <select id="item"></select>
+    <input id="qty" type="number" min="1" value="1">
+    <button class="primary" id="place">Place order</button>
+    <button id="burst" title="10 orders on random items, random qty 1–3">Burst ×10</button>
+    <button id="clear">Clear view</button>
+  </div>
+</header>
+
+<main>
+  <section>
+    <h2>Message flow <small id="filter-note"></small></h2>
+    <div class="lanes">
+      <div>orders-service<span>publishes order.created</span></div>
+      <div>RabbitMQ<span>exchange “orders” (topic)</span></div>
+      <div>inventory-service<span>publishes pending / confirmed</span></div>
+    </div>
+    <div id="seq"><div class="empty">No messages yet — place an order.</div></div>
+  </section>
+
+  <div class="side">
+    <section>
+      <h2>Inventory <small>inventory-db · items</small></h2>
+      <table><thead><tr><th>id</th><th>item</th><th>qty</th></tr></thead><tbody id="items"></tbody></table>
+    </section>
+    <section>
+      <h2>Orders <small>orders-db · click to filter flow</small></h2>
+      <div id="orders-wrap">
+        <table><thead><tr><th>id</th><th>item</th><th>qty</th><th>state</th><th>timeline</th></tr></thead><tbody id="orders"></tbody></table>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const API = { orders: "/api/orders/orders", items: "/api/inventory/items" };
+const COLORS = { NEW: "--blue", PENDING: "--amber", SUCCESSFUL: "--green", ERROR: "--red" };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const color = s => `var(${COLORS[s] || "--grey"})`;
+
+const seen = new Set();             // event seq numbers already drawn
+const byOrder = new Map();          // order_id -> [{state, ts}]
+let items = [], filter = null, clearedAt = 0, boot = null;
+
+function stateOf(ev) {
+  if (ev.routing_key === "order.created") return "NEW";
+  return ev.body?.state || "?";
+}
+
+function addEvent(ev, fresh) {
+  if (boot && ev.boot !== boot) return location.reload();  // monitor restarted: seq numbers reset
+  boot = ev.boot;
+  if (seen.has(ev.seq)) return;
+  seen.add(ev.seq);
+  const id = ev.body?.order_id, state = stateOf(ev);
+  if (id != null) {
+    if (!byOrder.has(id)) byOrder.set(id, []);
+    byOrder.get(id).push({ state, ts: Date.parse(ev.ts) });
+  }
+  if (ev.seq <= clearedAt) return;
+  drawEvent(ev, state, fresh);
+}
+
+function drawEvent(ev, state, fresh) {
+  const seq = document.getElementById("seq");
+  seq.querySelector(".empty")?.remove();
+  const toRight = ev.source === "orders-service";
+  const b = ev.body || {};
+  const detail = ev.routing_key === "order.created"
+    ? `item ${b.item_id} × ${b.quantity}`
+    : esc(b.reason ? `${b.state} · ${b.reason}` : b.state);
+  const row = document.createElement("div");
+  row.className = "msg" + (fresh ? " fresh" : "");
+  row.dataset.order = b.order_id;
+  row.style.setProperty("--c", color(state));
+  row.style.setProperty("--from", toRight ? "left" : "right");
+  row.innerHTML = `
+    <div class="label"><b>${ev.routing_key}</b> order #${b.order_id} — ${detail}
+      <span class="t">${new Date(ev.ts).toLocaleTimeString([], {hour12:false})}.${ev.ts.slice(20,23)}</span></div>
+    <div class="arrow ${toRight ? "r" : "l"}"></div><div class="hub"></div>`;
+  if (filter != null && String(b.order_id) !== String(filter)) row.classList.add("dim");
+  seq.appendChild(row);
+  seq.scrollTop = seq.scrollHeight;
+}
+
+function trail(id) {
+  const evs = byOrder.get(id);
+  if (!evs) return "";
+  const t0 = evs[0].ts;
+  return evs.map((e, i) => i === 0 ? e.state : `${e.state} +${e.ts - t0}ms`).join(" → ");
+}
+
+async function refreshTables() {
+  try {
+    const [it, od] = await Promise.all([fetch(API.items).then(r => r.json()), fetch(API.orders).then(r => r.json())]);
+    renderItems(it); renderOrders(od);
+  } catch (e) { /* services still starting */ }
+}
+
+function renderItems(list) {
+  const prev = Object.fromEntries(items.map(i => [i.id, i.quantity]));
+  items = list;
+  document.getElementById("items").innerHTML = list.map(i =>
+    `<tr class="${prev[i.id] !== undefined && prev[i.id] !== i.quantity ? "flash" : ""}">
+       <td class="num">${i.id}</td><td>${esc(i.item_name)}</td><td class="num">${i.quantity}</td></tr>`).join("");
+  const sel = document.getElementById("item"), cur = sel.value;
+  sel.innerHTML = list.map(i => `<option value="${i.id}">${esc(i.item_name)} (${i.quantity})</option>`).join("")
+    + `<option value="999">ghost item (id 999)</option>`;
+  if (cur) sel.value = cur;
+}
+
+function renderOrders(list) {
+  document.getElementById("orders").innerHTML = list.map(o => {
+    const name = items.find(i => i.id === o.item_id)?.item_name || `#${o.item_id}`;
+    const nm = esc(name);
+    return `<tr class="click ${String(filter) === String(o.id) ? "sel" : ""}" data-id="${o.id}">
+      <td class="num">${o.id}</td><td>${nm}</td><td class="num">${o.quantity}</td>
+      <td><span class="badge" style="--c:${color(o.state)}" title="${esc(o.reason)}">${o.state}</span></td>
+      <td class="trail">${trail(o.id)}</td></tr>`;
+  }).join("");
+}
+
+function applyFilter() {
+  document.querySelectorAll("#seq .msg").forEach(r =>
+    r.classList.toggle("dim", filter != null && r.dataset.order !== String(filter)));
+  document.getElementById("filter-note").textContent = filter != null ? `showing order #${filter} (click again to clear)` : "";
+  refreshTables();
+}
+
+document.getElementById("orders").addEventListener("click", e => {
+  const id = e.target.closest("tr")?.dataset.id;
+  if (!id) return;
+  filter = String(filter) === id ? null : id;
+  applyFilter();
+});
+
+async function placeOrder(item_id, quantity) {
+  await fetch(API.orders, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ item_id: Number(item_id), quantity: Number(quantity) }) });
+}
+document.getElementById("place").onclick = async () => {
+  await placeOrder(document.getElementById("item").value, document.getElementById("qty").value);
+  refreshTables();
+};
+document.getElementById("burst").onclick = async () => {
+  await Promise.all(Array.from({ length: 10 }, () => {
+    const it = items[Math.floor(Math.random() * items.length)];
+    return placeOrder(it.id, 1 + Math.floor(Math.random() * 3));
+  }));
+  refreshTables();
+};
+document.getElementById("clear").onclick = () => {
+  clearedAt = Math.max(0, ...seen);
+  document.getElementById("seq").innerHTML = `<div class="empty">Cleared — new messages will appear here.</div>`;
+};
+
+// Live stream. Subscribe first, then backfill history; seq numbers de-duplicate the overlap.
+function connect() {
+  const es = new EventSource("events");
+  es.onopen = async () => {
+    document.getElementById("dot").classList.add("on");
+    document.getElementById("conn").textContent = "live";
+    const hist = await fetch("history").then(r => r.json());
+    hist.forEach(ev => addEvent(ev, false));
+    refreshTables();
+  };
+  es.onmessage = m => { addEvent(JSON.parse(m.data), true); refreshTables(); };
+  es.onerror = () => {
+    document.getElementById("dot").classList.remove("on");
+    document.getElementById("conn").textContent = "reconnecting…";
+  };
+}
+connect();
+setInterval(refreshTables, 2000);
+refreshTables();
+</script>
+</body>
+</html>

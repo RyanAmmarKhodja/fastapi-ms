@@ -43,28 +43,43 @@ services:
   inventory-service:
     build: ./inventory-service
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-devpass}@inventory-db:5432/inventory_db
+      DATABASE_URL: postgresql://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-devpass}@inventory-db:5432/inventory_db
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      PROCESSING_DELAY_SECONDS: ${PROCESSING_DELAY_SECONDS:-1}
     ports:
       - "8001:8000"
     depends_on:
       inventory-db:
         condition: service_healthy
-
+      rabbitmq:
+        condition: service_healthy
     networks:
       - backend
 
   orders-service:
     build: ./orders-service
     environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-devpass}@orders-db:5432/orders_db
-      INVENTORY_URL: http://inventory-service:8000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-devpass}@orders-db:5432/orders_db
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
     ports:
       - "8002:8000"
     depends_on:
       orders-db:
         condition: service_healthy
-      inventory-service:
-        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - backend
+
+  monitor:
+    build: ./monitor
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+    ports:
+      - "8003:8000"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
     networks:
       - backend
 
@@ -77,6 +92,7 @@ services:
     depends_on:
       - inventory-service
       - orders-service
+      - monitor
     networks:
       - backend
   
@@ -91,7 +107,13 @@ services:
       RABBITMQ_DEFAULT_PASS: guest
     networks:
       - backend
-    
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
 
 volumes:
   pgdata:
