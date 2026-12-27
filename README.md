@@ -18,6 +18,8 @@ docker compose up -d --build
 | **Monitor UI** | http://localhost:81/monitor/ |
 | Orders API (via gateway) | http://localhost:81/api/orders/orders |
 | Inventory API (via gateway) | http://localhost:81/api/inventory/items |
+| Prometheus | http://localhost:9090 |
+| Grafana | http://localhost:3000 (admin / admin) |
 | RabbitMQ management | http://localhost:15672 (guest / guest) |
 | Services directly | inventory `:8001`, orders `:8002`, monitor `:8003` (Swagger at `/docs`) |
 
@@ -43,6 +45,8 @@ see the `PENDING` phase. Set it to `0` for full speed: `PROCESSING_DELAY_SECONDS
 | **inventory-service** | Owns `inventory-db`. Consumes `order.created`, reserves stock, and publishes `order.pending` then `order.confirmed`. |
 | **RabbitMQ** | One durable **topic exchange** named `orders`, with one durable queue per consumer. |
 | **monitor** | Read-only tap: an exclusive auto-delete queue bound to `#` sees a copy of every message and streams it to the browser (SSE). It takes no part in the flow. |
+| **Prometheus** (`:9090`) | Scrapes inventory-service's metrics every 5s, stores them and evaluates the alert rules. |
+| **Grafana** (`:3000`) | Draws dashboards from the data in Prometheus. |
 | **inventory-db / orders-db** | Separate Postgres 15 instances (database-per-service). |
 
 ## Data model
@@ -143,6 +147,88 @@ Open http://localhost:81/monitor/.
 How it works ([monitor/main.py](monitor/main.py)): the monitor binds its own exclusive queue
 to `#`, keeps the last 500 events in memory (`GET /history`) and pushes new ones over
 Server-Sent Events (`GET /events`). History is lost when the monitor restarts.
+
+## Metrics (Prometheus + Grafana)
+
+The monitor shows what happened to *one order*. Prometheus and Grafana show how the
+service behaves *overall, over time*: how many orders, how many failures, how fast.
+
+```
+inventory-service ──GET /metrics/ every 5s──▶ Prometheus ──queries──▶ Grafana
+ (counts in memory)                          (stores, alerts)        (graphs)
+```
+
+Only inventory-service is measured for now. The files are commented as a beginner's
+guide; read them in this order:
+
+1. [inventory-service/metrics.py](inventory-service/metrics.py): the metrics, and what counters, gauges, histograms and labels are
+2. [inventory-service/prometheus.yml](inventory-service/prometheus.yml): what Prometheus scrapes
+3. [inventory-service/alerts.yml](inventory-service/alerts.yml): when to raise an alert
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `orders_processed_total{state}` | Counter | Orders processed: `SUCCESSFUL`, `ERROR` (refused) or `CRASHED` (the handler raised) |
+| `order_processing_duration_seconds` | Histogram | Time to process one order, including `PROCESSING_DELAY_SECONDS` |
+| `http_requests_total{method,route,status}` | Counter | HTTP requests |
+| `http_request_duration_seconds{method,route}` | Histogram | HTTP response time |
+| `http_requests_in_progress` | Gauge | HTTP requests being handled right now |
+
+### Try it
+
+1. **Start everything.** `--build` is needed whenever the Python code or requirements change.
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+2. **Look at the raw metrics** at http://localhost:8001/metrics/ (keep the final slash).
+
+3. **Check that Prometheus can reach the service** at http://localhost:9090/targets.
+   `fastapi` should be **UP** after a few seconds.
+
+4. **Create some data.** Click **Burst ×10** a few times in the
+   [monitor](http://localhost:81/monitor/).
+
+5. **Query it** at http://localhost:9090. Paste a query, click *Execute*, then open the *Graph* tab:
+
+   | Question | Query |
+   |---|---|
+   | How many orders since the service started? | `orders_processed_total` |
+   | How many in the last 5 minutes, by state? | `sum by (state) (increase(orders_processed_total[5m]))` |
+   | How many orders per second? | `sum(rate(orders_processed_total[1m]))` |
+   | How long do 95% of orders take at most? | `histogram_quantile(0.95, sum by (le) (rate(order_processing_duration_seconds_bucket[5m])))` |
+   | How many HTTP requests per second, by route? | `sum by (route) (rate(http_requests_total[1m]))` |
+
+   A counter's raw value is rarely useful because it only climbs and resets on restart.
+   `rate()` (per second) and `increase()` (total over the period) handle both. They
+   estimate, so `increase()` can return `10.2` for 10 orders.
+
+6. **Graph it in Grafana** at http://localhost:3000 (admin / admin):
+   - *Connections → Data sources → Add data source → Prometheus*. Set the URL to
+     `http://prometheus:9090` and click *Save & test*. Don't use `localhost`: inside the
+     Grafana container, that means Grafana itself.
+   - *Dashboards → New → New dashboard*, add a visualization, choose Prometheus, switch
+     the query editor to *Code*, and paste a query from the table above.
+
+7. **Trigger an alert.** Stop the service, watch `ApiDown` at http://localhost:9090/alerts
+   go to *Pending*, then *Firing*, within about two minutes. Then start it again:
+
+   ```bash
+   docker compose stop inventory-service
+   docker compose start inventory-service
+   ```
+
+### If something doesn't work
+
+| Problem | Check |
+|---|---|
+| Target is **DOWN** | `docker compose logs inventory-service`; the target must be `inventory-service:8000` |
+| A new metric doesn't appear | Rebuild: `docker compose up -d --build inventory-service` |
+| A change to a `.yml` file is ignored | `docker compose restart prometheus` |
+| `rate()` returns nothing | It needs at least two scrapes: wait about 10 seconds |
+
+Grafana's settings and dashboards are kept in a Docker volume. Prometheus has no named
+volume here, so its history is lost when its container is recreated (`docker compose down`).
 
 ## Deliberate simplifications (it's an experiment)
 

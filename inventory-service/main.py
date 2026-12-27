@@ -2,12 +2,15 @@
 import asyncio
 import json
 import os
+import time
 from contextlib import asynccontextmanager
 
 import aio_pika
 import asyncpg
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
+
+from .metrics import ORDER_DURATION, ORDERS_PROCESSED, setup_metrics
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://guest:guest@rabbitmq/")
@@ -96,18 +99,26 @@ class Broker:
 
 async def handle_order_created(message: aio_pika.abc.AbstractIncomingMessage):
     async with message.process(requeue=False):
-        order = json.loads(message.body)
-        broker: Broker = app.state.broker
-        repo: InventoryRepo = app.state.repo
+        state = "CRASHED"  # metrics only: stays CRASHED if anything below raises
+        start = time.perf_counter()
+        try:
+            order = json.loads(message.body)
+            broker: Broker = app.state.broker
+            repo: InventoryRepo = app.state.repo
 
-        await broker.ack_order(order["order_id"])
-        await asyncio.sleep(PROCESSING_DELAY)
+            await broker.ack_order(order["order_id"])
+            await asyncio.sleep(PROCESSING_DELAY)
 
-        error = await repo.decrease_quantity(order["item_id"], order["quantity"])
-        if error:
-            await broker.confirm_order(order["order_id"], "ERROR", error)
-        else:
-            await broker.confirm_order(order["order_id"], "SUCCESSFUL")
+            error = await repo.decrease_quantity(order["item_id"], order["quantity"])
+            if error:
+                await broker.confirm_order(order["order_id"], "ERROR", error)
+                state = "ERROR"
+            else:
+                await broker.confirm_order(order["order_id"], "SUCCESSFUL")
+                state = "SUCCESSFUL"
+        finally:
+            ORDERS_PROCESSED.labels(state).inc()
+            ORDER_DURATION.observe(time.perf_counter() - start)
 
 
 # ---------- app ----------
@@ -135,6 +146,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="inventory-service", lifespan=lifespan)
+setup_metrics(app)  # adds /metrics/ and measures every HTTP request
 
 
 class ItemIn(BaseModel):

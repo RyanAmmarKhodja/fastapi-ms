@@ -1,0 +1,22 @@
+# Prometheus configuration: what to scrape, how often, and which alert rules to load.
+# After editing: docker compose restart prometheus
+
+global:
+  # How often to fetch each target's metrics page. 5s is handy for a demo;
+  # 15s to 60s is more usual in production.
+  scrape_interval: 5s
+
+# Alert rules live in their own file (path relative to this file, inside the container).
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  # The job name is added to every scraped series as the label job="fastapi".
+  # alerts.yml uses that label, so change both together.
+  - job_name: fastapi
+    # The trailing slash matters: "/metrics" only answers with a redirect to "/metrics/".
+    metrics_path: /metrics/
+    static_configs:
+      # Containers on the same Docker network reach each other by compose service name.
+      # 8000 is the port inside the container; 8001 only exists on your own machine.
+      - targets: ["inventory-service:8000"]

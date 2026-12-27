@@ -42,6 +42,7 @@ services:
 
   inventory-service:
     build: ./inventory-service
+    restart: on-failure  # retry if RabbitMQ or the database isn't reachable yet
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-devpass}@inventory-db:5432/inventory_db
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
@@ -58,6 +59,7 @@ services:
 
   orders-service:
     build: ./orders-service
+    restart: on-failure  # retry if RabbitMQ or the database isn't reachable yet
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-devpass}@orders-db:5432/orders_db
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
@@ -73,6 +75,7 @@ services:
 
   monitor:
     build: ./monitor
+    restart: on-failure  # retry if RabbitMQ or the database isn't reachable yet
     environment:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
     ports:
@@ -108,16 +111,48 @@ services:
     networks:
       - backend
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # Not "ping": it succeeds before port 5672 is open, so the services would start too early.
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
       interval: 5s
       timeout: 5s
       retries: 20
       start_period: 10s
 
+  # Collects and stores metrics: scrapes inventory-service every 5s. UI on :9090.
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      # Config files from this repo, mounted read-only into the container.
+      - ./inventory-service/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./inventory-service/alerts.yml:/etc/prometheus/alerts.yml:ro
+    networks:
+      - backend
+    
+  
+  # Draws dashboards from the data stored in Prometheus. UI on :3000.
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      # Keeps your data sources and dashboards when the container is recreated.
+      - grafana-storage:/var/lib/grafana
+    networks:
+      - backend
+    
 
 volumes:
   pgdata:
   orders-pgdata:
+  grafana-storage:
+  
 
 networks:
   backend:

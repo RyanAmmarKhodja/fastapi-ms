@@ -1,0 +1,28 @@
+# Alert rules. Prometheus evaluates each `expr` once a minute (the default):
+#
+#   expr has no result            -> Inactive
+#   expr has a result             -> Pending  (waiting for the `for` duration)
+#   still has one after `for`     -> Firing
+#
+# `for` avoids alerts on short blips. See the states at http://localhost:9090/alerts
+# This only shows alerts on that page: sending emails or Slack messages needs an extra
+# component, Alertmanager, which this project doesn't run.
+
+groups:
+  - name: api
+    rules:
+      # `up` is created by Prometheus itself: 1 if the last scrape worked, 0 if it failed.
+      - alert: ApiDown
+        expr: up{job="fastapi"} == 0
+        for: 1m
+
+      # Share of HTTP requests that failed with a 5xx status, above 5%.
+      #   status=~"5.."   label matches a regex: 500, 502, 503...
+      #   rate(x[5m])     average increase per second over the last 5 minutes
+      #   sum(...)        adds up all routes and methods
+      # HTTP only: failed orders are counted in orders_processed_total instead.
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
