@@ -1,34 +1,44 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.eggs/
-build/
-dist/
+# Editors and OS
+.vs/
+.vscode/
+.idea/
+.claude/
+*.swp
+.DS_Store
+Thumbs.db
 
-# Virtual environments
-venv/
-.venv/
-env/
-
-# Environment / secrets
+# Secrets
 .env
 .env.*
 !.env.example
+*.pem
+*.pfx
+*.key
+secrets.json
 
-# Testing / tooling caches
+# Private files: never commit client or company documents
+/private/
+*.xls
+*.xlsx
+*.doc
+*.docx
+*.mp4
+*.mov
+*.bak
+*.dump
+
+# Logs
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+*.egg-info/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
 htmlcov/
-
-# Editors / OS
-.vscode/
-.idea/
-*.swp
-.DS_Store
-
-# Logs
-*.log
